@@ -18,11 +18,15 @@ using osu.Game.Graphics.UserInterface;
 using osu.Game.Overlays;
 using osu.Game.Rulesets.Difficulty;
 using osu.Game.Rulesets.Difficulty.Skills;
+using osu.Game.Rulesets.Osu.Difficulty.Data;
+using osu.Game.Rulesets.Osu.Difficulty.Utils;
 using osu.Game.Screens.Edit.Compose.Components.Timeline;
-using osuTK;
 using osuTK.Graphics;
+using Vector2 = osuTK.Vector2;
 using PerformanceCalculatorGUI.Components;
 using PerformanceCalculatorGUI.Components.TextBoxes;
+using Microsoft.Toolkit.HighPerformance.Buffers;
+using System.Numerics.Tensors;
 
 namespace PerformanceCalculatorGUI.Screens.Simulate
 {
@@ -59,6 +63,14 @@ namespace PerformanceCalculatorGUI.Screens.Simulate
 
             if (val.NewValue is not IExtendedDifficultyCalculator extendedDifficultyCalculator)
                 return;
+
+            if (val.OldValue is null)
+                return;
+
+            if (val.NewValue is ExtendedOsuDifficultyCalculator)
+            {
+                return;
+            }
 
             var skills = extendedDifficultyCalculator.GetSkills();
 
@@ -193,6 +205,138 @@ namespace PerformanceCalculatorGUI.Screens.Simulate
 
             difficultyCalculator.BindValueChanged(updateGraphs);
         }
+
+        #region OsuGraphs
+        public void UpdateOsuGraphs()
+        {
+            graphsContainer.Clear();
+
+            if (difficultyCalculator.Value is not ExtendedOsuDifficultyCalculator extendedOsuDifficultyCalculator)
+                return;
+
+            OsuDifficultyDiagnostics diagnostics = extendedOsuDifficultyCalculator.Diagnostics;
+            diagnostics.Timers.UpdateGraphs.Start();
+
+            // abort updating the graphs if the all the diagnostic data is null, it likely means the graphs were disabled in release build testing
+            if (diagnostics.DifficultyData == null && diagnostics.DifficultyDataExtension == null && diagnostics.SkillData == null && diagnostics.SkillDataExtension == null)
+                return;
+
+            // note that these do not take disposal ownership
+            OsuDifficultyData difficultyData = OsuDifficultyData.MapBufferToStruct(diagnostics.DifficultyData!);
+            OsuDifficultyDataExtension difficultyDataExtension = OsuDifficultyDataExtension.MapBufferToStruct(diagnostics.DifficultyDataExtension!);
+            OsuSkillData skillData = OsuSkillData.MapBufferToStruct(diagnostics.SkillData!);
+            OsuSkillDataExtension skillDataExtension = OsuSkillDataExtension.MapBufferToStruct(diagnostics.SkillDataExtension!);
+
+            int dataLength = difficultyData.BeatmapInfo.Length;
+            if (dataLength < 2) return;
+
+            // get the duration of each bar
+            using var buffer1 = SpanOwner<float>.Allocate(skillData.Time.Length);
+            var barDurations = buffer1.Span;
+            for (int i = 0; i < skillData.Time.Length - 1; i++)
+                barDurations[i] = (float)(skillData.Time[i + 1] - skillData.Time[i]);
+
+            // the final bar cannot be displayed because it has no endtime, so generate a mock duration using the final two objects
+            barDurations[^1] = (float)(skillData.Time[^1] - skillData.Time[^2]);
+            float totalTime = (float)(skillData.Time[^1] - skillData.Time[0] + barDurations[^1]); // the final mock duration is also added to the totalTime
+
+            // get the widths of each bar
+            using var buffer2 = SpanOwner<float>.Allocate(skillData.Time.Length);
+            var barWidths = buffer2.Span;
+            for (int i = 0; i < barWidths.Length; i++)
+                barWidths[i] = (float)(barDurations[i] / totalTime);
+
+            int highestRhythmIndex = 0;
+            float highestDebugRhythmValue = float.MinValue;
+            for (int i = 0; i < skillData.RhythmStrain.Length; i++)
+                if (skillData.RhythmStrain[i] > highestDebugRhythmValue)
+                    (highestRhythmIndex, highestDebugRhythmValue) = (i, skillData.RhythmStrain[i]);
+
+            // create the tooltips
+            using var tooltipBarBufferOwner = SpanOwner<string>.Allocate(dataLength);
+            Span<string> tooltips = tooltipBarBufferOwner.Span;
+            for (int i = 0; i < tooltips.Length; i++) // nuint i?
+            {
+                ODHO flags = difficultyData.Flags[i];
+
+                tooltips[i] = new string(  // (the mask is clearing the bits which are not the true object type, to display only the object type.)
+                $"Index: {i}             | {Enum.GetName((ODHO)((int)flags & 0b_00000000_01111111))}\n" +
+                $"BeatmapIndex: {difficultyData.BeatmapIndex[i]} | secondaryCount: {difficultyData.SecondaryCount[i]} | isPrimary {((flags & ODHO.PrimaryObject) > 0 ? 1 : 0)}\n" +
+                $"Editor: {TimeSpan.FromMilliseconds(difficultyData.Time[i]):mm\\:ss\\.fff} | Time: {difficultyData.Time[i]:f0}\n" +// todo format the way the editor formats it, i assume its simply through TimeSpan
+                $"Duration: {barDurations[i]:f3}\n" +
+                $"Followpoint: {(flags & ODHO.FollowPoint) == ODHO.FollowPoint} | NewCombo: {(flags & ODHO.NewCombo) == ODHO.NewCombo}\n" +
+                $"Total Strain: {skillData.TotalStrain[i]:f3}\n" +
+                $"Aim:        S:{skillData.AimStrain[i]:f3} D:{skillData.AimDifficulty[i]:f3}\n" +
+                $"Speed:    S:{skillData.SpeedStrain[i]:f3} D:{skillData.SpeedDifficulty[i]:f3}\n" +
+                $"Rhythm:  S:{skillData.RhythmStrain[i]:f3} D:{skillData.RhythmDifficulty[i]:f3}\n" +
+                $"Reading: S:{skillData.ReadingStrain[i]:f3} D:{skillData.ReadingDifficulty[i]:f3}\n" +
+                $"FL:           S:{skillData.FlashlightStrain[i]:f3} D:{skillData.FlashlightDifficulty[i]:f3}\n" +
+                $"                                                                                            "); // lock the size to prevent dynamic resizing (the font isn't monospaced)
+            }
+            // create some buffers to hold the heights for the strain bars
+            using var barHeightBufferOwner = SpanOwner<float>.Allocate(dataLength * 5);
+            Span<float> aimHeights = barHeightBufferOwner.Span.Slice(0, dataLength);
+            Span<float> speedHeights = barHeightBufferOwner.Span.Slice(dataLength, dataLength);
+            Span<float> rhythmHeights = barHeightBufferOwner.Span.Slice(dataLength + dataLength, dataLength);
+            Span<float> readingHeights = barHeightBufferOwner.Span.Slice(dataLength + dataLength + dataLength, dataLength);
+            Span<float> flashlightHeights = barHeightBufferOwner.Span.Slice(dataLength + dataLength + dataLength + dataLength, dataLength);
+
+            // calculate the bar heights, rather than overlap and rely on opacity, the bars overlap and peek above the previous bar.
+            float strainMaxValueReciprocal = 1 / diagnostics.Misc.PerfectStrainMaxValue;
+            aimHeights.Fill(float.Epsilon); // use almost zero instead of 0, because 0 becomes fully filled for some reason
+            TensorPrimitives.MultiplyAdd(skillData.AimStrain, strainMaxValueReciprocal, aimHeights, aimHeights);
+            TensorPrimitives.MultiplyAdd(skillData.SpeedStrain, strainMaxValueReciprocal, aimHeights, speedHeights);
+            TensorPrimitives.MultiplyAdd(skillData.RhythmStrain, strainMaxValueReciprocal, speedHeights, rhythmHeights);
+            TensorPrimitives.MultiplyAdd(skillData.ReadingStrain, strainMaxValueReciprocal, rhythmHeights, readingHeights);
+            TensorPrimitives.MultiplyAdd(skillData.FlashlightStrain, strainMaxValueReciprocal, readingHeights, flashlightHeights);
+
+            // create arrays for the bars
+            OsuStrainBar[] aimBars = new OsuStrainBar[dataLength];
+            OsuStrainBar[] speedBars = new OsuStrainBar[dataLength];
+            OsuStrainBar[] rhythmBars = new OsuStrainBar[dataLength];
+            OsuStrainBar[] readingBars = new OsuStrainBar[dataLength];
+            OsuStrainBar[] flashlightBars = new OsuStrainBar[dataLength];
+            OsuStrainBarTooltip[] tooltipBars = new OsuStrainBarTooltip[dataLength];
+
+            // create bars
+            // TODO: would be nice to optimize this because it creates a very long stall. (40 miliseconds on an average length map)
+            // but i think the stall is caused by the texture, osu specific strainbars were created to remove the background bar to remove a texture, i think it helped by like 30%.
+            for (int i = 0; i < dataLength; i++)
+            {
+                aimBars[i] = new OsuStrainBar(barWidths[i], aimHeights[i]);
+                speedBars[i] = new OsuStrainBar(barWidths[i], speedHeights[i]);
+                rhythmBars[i] = new OsuStrainBar(barWidths[i], rhythmHeights[i]);
+                readingBars[i] = new OsuStrainBar(barWidths[i], readingHeights[i]);
+                flashlightBars[i] = new OsuStrainBar(barWidths[i], flashlightHeights[i]);
+                tooltipBars[i] = new OsuStrainBarTooltip(barWidths[i], tooltips[i]);
+            }
+            // create containers and put bars in them in reversed order
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = skillColours[4], RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBar>() { Children = flashlightBars, RelativeSizeAxes = Axes.Both } });
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = skillColours[3], RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBar>() { Children = readingBars, RelativeSizeAxes = Axes.Both } });
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = skillColours[2], RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBar>() { Children = rhythmBars, RelativeSizeAxes = Axes.Both } });
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = skillColours[1], RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBar>() { Children = speedBars, RelativeSizeAxes = Axes.Both } });
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = skillColours[0], RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBar>() { Children = aimBars, RelativeSizeAxes = Axes.Both, } });
+            graphsContainer.Add(new BufferedContainer(cachedFrameBuffer: true) { Colour = new Colour4(0, 0, 0, 0), RelativeSizeAxes = Axes.Both, Child = new FillFlowContainer<OsuStrainBarTooltip>() { Children = tooltipBars, RelativeSizeAxes = Axes.Both } });
+
+            diagnostics.Timers.UpdateGraphs.Pause();
+        }
+
+        public partial class OsuStrainBar : Box
+        {
+            public OsuStrainBar(float width, float height)
+            {
+                Width = width;
+                Height = height;
+                RelativeSizeAxes = Axes.Both;
+                Anchor = Anchor.BottomLeft;
+                Origin = Anchor.BottomLeft;
+            }
+        }
+        public partial class OsuStrainBarTooltip(float width, string tooltip) : OsuStrainBar(width, 1f), IHasTooltip
+        {
+            public LocalisableString TooltipText { get; } = tooltip;
+        }
+        #endregion
 
         private void addStrainBars(Skill[] skills, List<Strain[]> strainLists)
         {

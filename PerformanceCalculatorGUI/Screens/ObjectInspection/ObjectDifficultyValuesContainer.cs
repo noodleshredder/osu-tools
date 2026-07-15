@@ -1,8 +1,8 @@
 ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
-using System.Linq;
 using osu.Framework.Allocation;
 using osu.Framework.Audio.Track;
 using osu.Framework.Bindables;
@@ -17,11 +17,8 @@ using osu.Game.Rulesets.Catch.Difficulty.Evaluators;
 using osu.Game.Rulesets.Catch.Difficulty.Preprocessing;
 using osu.Game.Rulesets.Difficulty.Preprocessing;
 using osu.Game.Rulesets.Mods;
-using osu.Game.Rulesets.Osu.Difficulty.Evaluators;
-using osu.Game.Rulesets.Osu.Difficulty.Evaluators.Aim;
-using osu.Game.Rulesets.Osu.Difficulty.Evaluators.Speed;
-using osu.Game.Rulesets.Osu.Difficulty.Preprocessing;
-using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Osu.Difficulty.Data;
+using osu.Game.Rulesets.Osu.Difficulty.Utils;
 using osu.Game.Rulesets.Taiko.Difficulty.Evaluators;
 using osu.Game.Rulesets.Taiko.Difficulty.Preprocessing;
 using osu.Game.Rulesets.Taiko.Objects;
@@ -42,6 +39,10 @@ namespace PerformanceCalculatorGUI.Screens.ObjectInspection
         private FillFlowContainer flowContainer = null!;
 
         public Bindable<DifficultyHitObject?> CurrentDifficultyHitObject { get; } = new Bindable<DifficultyHitObject?>();
+
+        // the osu ruleset does not use DifficultyHitObjects, so the diagnostic information and an index bindable is used instead.
+        public OsuDifficultyDiagnostics? OsuDifficultyDiagnostics;
+        public Bindable<int> CurrentOsuDifficultyDataIndex = new Bindable<int>(-1);
 
         private const int hit_object_type_container_height = 50;
 
@@ -91,6 +92,7 @@ namespace PerformanceCalculatorGUI.Screens.ObjectInspection
             };
 
             CurrentDifficultyHitObject.ValueChanged += h => updateValues(h.NewValue);
+            CurrentOsuDifficultyDataIndex.ValueChanged += h => drawOsuValues(h.NewValue);
         }
 
         private void updateValues(DifficultyHitObject? hitObject)
@@ -107,12 +109,6 @@ namespace PerformanceCalculatorGUI.Screens.ObjectInspection
 
             switch (hitObject)
             {
-                case OsuDifficultyHitObject osuDifficultyHitObject:
-                {
-                    drawOsuValues(osuDifficultyHitObject);
-                    break;
-                }
-
                 case TaikoDifficultyHitObject taikoDifficultyHitObject:
                 {
                     drawTaikoValues(taikoDifficultyHitObject);
@@ -127,55 +123,46 @@ namespace PerformanceCalculatorGUI.Screens.ObjectInspection
             }
         }
 
-        private void drawOsuValues(OsuDifficultyHitObject hitObject)
+        private void drawOsuValues(int curr)
         {
-            bool hidden = appliedMods.Value.Any(x => x is ModHidden);
+            flowContainer.Clear();
+            hitObjectTypeText.Text = "";
+            if (curr == -1)
+                return;
+
+            OsuDifficultyData difficultyData = OsuDifficultyData.MapBufferToStruct(OsuDifficultyDiagnostics!.DifficultyData!);
+            OsuSkillData skillData = OsuSkillData.MapBufferToStruct(OsuDifficultyDiagnostics.SkillData!);
+            hitObjectTypeText.Text = $"{Enum.GetName((ODHO)((int)difficultyData.Flags[curr] & 0b_00000000_01111111))}";
+
+            // get the aim deltatime since it isn't stored anywhere.
+            float aimDeltaTime = curr > 0 ? (float)(difficultyData.Time[curr] - difficultyData.Time[curr - 1]) : 0;
+
+            // get the speed deltatime since it isn't stored anywhere.
+            float speedDeltaTime = 0;
+            if ((difficultyData.Flags[curr] & ODHO.ActivelyClicked) == ODHO.ActivelyClicked)
+                for (int prev = curr - 1; prev >= 0; prev--)
+                    if ((difficultyData.Flags[prev] & ODHO.ActivelyClicked) == ODHO.ActivelyClicked)
+                    {
+                        speedDeltaTime = (float)(difficultyData.Time[curr] - difficultyData.Time[prev]);
+                        break;
+                    }
+
+
             flowContainer.AddRange(new[]
             {
-                new ObjectInspectorDifficultyValue("Position", (hitObject.BaseObject as OsuHitObject)!.StackedPosition),
-                new ObjectInspectorDifficultyValue("Delta Time", hitObject.DeltaTime),
-                new ObjectInspectorDifficultyValue("Adjusted Delta Time", hitObject.AdjustedDeltaTime),
-                new ObjectInspectorDifficultyValue("Last Obj End Delta Time", hitObject.LastObjectEndDeltaTime),
-                new ObjectInspectorDifficultyValue("Doubletap Feasibility", hitObject.CalculateDoubleTapFeasibility((OsuDifficultyHitObject)hitObject.Next())),
-                new ObjectInspectorDifficultyValue("Jump Distance", hitObject.JumpDistance),
-                new ObjectInspectorDifficultyValue("Lazy Jump Dist", hitObject.LazyJumpDistance),
-                new ObjectInspectorDifficultyValue("Min Jump Dist", hitObject.MinimumJumpDistance),
-                new ObjectInspectorDifficultyValue("Min Jump Time", hitObject.MinimumJumpTime),
-
-                new ObjectInspectorDifficultyValue("Snap Aim Difficulty", SnapAimEvaluator.EvaluateDifficultyOf(hitObject, true)),
-                new ObjectInspectorDifficultyValue("Snap Aim Difficulty (w/o sliders)", SnapAimEvaluator.EvaluateDifficultyOf(hitObject, false)),
-                new ObjectInspectorDifficultyValue("Flow Aim Difficulty", FlowAimEvaluator.EvaluateDifficultyOf(hitObject, true)),
-                new ObjectInspectorDifficultyValue("Flow Aim Difficulty (w/o sliders)", FlowAimEvaluator.EvaluateDifficultyOf(hitObject, false)),
-                new ObjectInspectorDifficultyValue("Agility Difficulty", AgilityEvaluator.EvaluateDifficultyOf(hitObject)),
-                new ObjectInspectorDifficultyValue("Speed Difficulty", SpeedEvaluator.EvaluateDifficultyOf(hitObject)),
-                new ObjectInspectorDifficultyValue("Rhythm Difficulty", osu.Game.Rulesets.Osu.Difficulty.Evaluators.Speed.RhythmEvaluator.EvaluateDifficultyOf(hitObject)),
-                new ObjectInspectorDifficultyValue("Reading Difficulty", osu.Game.Rulesets.Osu.Difficulty.Evaluators.ReadingEvaluator.EvaluateDifficultyOf(hitObject, hidden)),
-                new ObjectInspectorDifficultyValue(hidden ? "FLHD Difficulty" : "Flashlight Diff", FlashlightEvaluator.EvaluateDifficultyOf(hitObject, appliedMods.Value)),
+                new ObjectInspectorDifficultyValue("Index", curr),
+                new ObjectInspectorDifficultyValue("Time", difficultyData.Time[curr]),
+                new ObjectInspectorDifficultyValue("Position", new Vector2(difficultyData.X[curr], difficultyData.Y[curr])),
+                new ObjectInspectorDifficultyValue("AimDeltaTime", aimDeltaTime),
+                new ObjectInspectorDifficultyValue("SpeedDeltaTime", speedDeltaTime),
+                new ObjectInspectorDifficultyValue("RhythmCase", OsuDifficultyDiagnostics.RhythmCase![curr]),
+                new ObjectInspectorDifficultyValue("RhythmDifficulty", skillData.RhythmDifficulty![curr]),
+                new ObjectInspectorDifficultyValue("ReadingHistoricalDist", OsuDifficultyDiagnostics.ReadingMinHistoricalDistance![curr]),
+                new ObjectInspectorDifficultyValue("ReadingRecentDist", OsuDifficultyDiagnostics.ReadingMinRecentDistance![curr]),
+                new ObjectInspectorDifficultyValue("ReadingDifficulty", skillData.ReadingDifficulty[curr]),
+                new ObjectInspectorDifficultyValue("ReadingStrain", skillData.ReadingStrain[curr]),
+                new ObjectInspectorDifficultyValue("ReadingEqualityChange", OsuDifficultyDiagnostics.ReadingTimeDistanceEqualityChange![curr]),
             });
-
-            if (hitObject.Angle is not null)
-                flowContainer.Add(new ObjectInspectorDifficultyValue("Angle", double.RadiansToDegrees(hitObject.Angle.Value)));
-
-            if (hitObject.BaseObject is Slider)
-            {
-                flowContainer.AddRange(new Drawable[]
-                {
-                    new Box
-                    {
-                        Name = "Separator",
-                        Height = 1,
-                        RelativeSizeAxes = Axes.X,
-                        Alpha = 0.5f
-                    },
-                    new ObjectInspectorDifficultyValue("Travel Time", hitObject.TravelTime),
-                    new ObjectInspectorDifficultyValue("Lazy Travel Time", hitObject.LazyTravelTime),
-                    new ObjectInspectorDifficultyValue("Travel Distance", hitObject.TravelDistance),
-                    new ObjectInspectorDifficultyValue("Lazy Travel Distance", hitObject.LazyTravelDistance)
-                });
-
-                if (hitObject.LazyEndPosition != null)
-                    flowContainer.Add(new ObjectInspectorDifficultyValue("Lazy End Position", hitObject.LazyEndPosition!.Value));
-            }
         }
 
         private void drawTaikoValues(TaikoDifficultyHitObject hitObject)

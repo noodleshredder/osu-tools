@@ -731,7 +731,11 @@ namespace PerformanceCalculatorGUI.Screens
         private void debouncedCalculatePerformance()
         {
             debouncedPerformanceUpdate?.Cancel();
-            debouncedPerformanceUpdate = Scheduler.AddDelayed(calculatePerformance, 20);
+            debouncedPerformanceUpdate = Scheduler.AddDelayed(() =>
+            {
+                calculateDifficulty();
+                calculatePerformance();
+            }, 0); // TODO: ask StanR why this had a debounce so i dont break anything
         }
 
         private void calculatePerformance()
@@ -785,6 +789,9 @@ namespace PerformanceCalculatorGUI.Screens
                 }, difficultyAttributes);
 
                 performanceAttributesContainer.Attributes.Value = AttributeConversion.ToDictionary(ppAttributes);
+
+                if (ruleset.Value.ShortName == "osu")
+                    strainVisualizer.UpdateOsuGraphs();
             }
             catch (Exception e)
             {

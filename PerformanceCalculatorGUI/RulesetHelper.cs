@@ -14,6 +14,7 @@ using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Osu;
 using osu.Game.Rulesets.Osu.Objects;
+using osu.Game.Rulesets.Osu.Difficulty.Utils;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Taiko;
 using osu.Game.Rulesets.Taiko.Objects;
@@ -26,7 +27,7 @@ namespace PerformanceCalculatorGUI
         {
             return ruleset.OnlineID switch
             {
-                0 => new ExtendedOsuDifficultyCalculator(ruleset, working),
+                0 => new ExtendedOsuDifficultyCalculator(ruleset, working, new OsuDifficultyDiagnostics()),
                 1 => new ExtendedTaikoDifficultyCalculator(ruleset, working),
                 2 => new ExtendedCatchDifficultyCalculator(ruleset, working),
                 3 => new ExtendedManiaDifficultyCalculator(ruleset, working),
